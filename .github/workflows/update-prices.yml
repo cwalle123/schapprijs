@@ -2,7 +2,11 @@ name: Update prices and publish
 
 on:
   schedule:
+    # GitHub often starts scheduled runs late (sometimes by hours), so there are
+    # backup times; a later run just republishes the same day's prices.
     - cron: "45 5 * * *"
+    - cron: "17 9 * * *"
+    - cron: "37 14 * * *"
   push:
     branches: [main]
   workflow_dispatch:
@@ -11,6 +15,7 @@ permissions:
   contents: read
   pages: write
   id-token: write
+  actions: write
 
 concurrency:
   group: pages
@@ -21,7 +26,7 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
+      url: ${{ steps.deploy.outputs.page_url || steps.deploy_retry.outputs.page_url }}
     steps:
       - name: Get the app
         uses: actions/checkout@v4
@@ -44,4 +49,28 @@ jobs:
 
       - name: Publish to GitHub Pages
         id: deploy
+        continue-on-error: true
         uses: actions/deploy-pages@v4
+
+      # GitHub Pages sometimes can't find the just-uploaded package for a few
+      # seconds ("No artifacts named github-pages"). Wait and try again.
+      - name: Retry publish if it failed
+        if: steps.deploy.outcome == 'failure'
+        run: sleep 60
+
+      - name: Publish to GitHub Pages (retry)
+        id: deploy_retry
+        if: steps.deploy.outcome == 'failure'
+        uses: actions/deploy-pages@v4
+
+  keep-alive:
+    # GitHub switches off scheduled jobs in repos with no commits for 60 days.
+    # Re-enabling the workflow from inside it resets that timer, so the daily
+    # update keeps running forever without anyone touching the repo.
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Keep the daily schedule switched on
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/update-prices.yml/enable"
